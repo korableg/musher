@@ -8,4 +8,5 @@ examples/hello/gen/
 *.json
 *.yaml
 *.yml
+!.github/workflows/*.yml
 *.proto

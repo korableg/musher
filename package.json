@@ -1,6 +1,7 @@
 {
   "name": "musher",
-  "version": "0.0.21",
+  "version": "1.0.0",
+  "packageManager": "bun@1.4.5",
   "license": "MIT",
   "description": "Flows of agents, commands and human decisions: a scenario describes its flows over a protocol, musher runs them",
   "scripts": {
@@ -11,6 +12,7 @@
     "format:check": "prettier --check .",
     "musher": "bun src/cli/app.ts",
     "build": "bun scripts/build.ts",
+    "version:check": "bun scripts/check_version.ts",
     "codex:gen": "bun scripts/codex_protocol.ts",
     "codex:check": "bun scripts/codex_protocol.ts --check",
     "proto:gen": "buf generate"
