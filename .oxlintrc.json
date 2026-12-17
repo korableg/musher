@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": [
+    "typescript",
+    "unicorn",
+    "oxc"
+  ],
+  "categories": {
+    "correctness": "warn"
+  },
+  "rules": {
+    "unicorn/no-thenable": "off",
+    "eslint/no-control-regex": "off"
+  },
+  "ignorePatterns": [
+    "dist/",
+    "src/provider/openai/codex_protocol/",
+    "src/scenario/gen/",
+    "examples/hello/gen/"
+  ],
+  "overrides": [
+    {
+      "files": [
+        "tests/**"
+      ],
+      "rules": {
+        "typescript/await-thenable": "off"
+      }
+    }
+  ]
+}

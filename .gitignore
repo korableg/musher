@@ -1,0 +1,45 @@
+# dependencies (bun.lock is committed)
+node_modules/
+.npm-cache/
+.npm/
+.pnpm-store/
+.yarn/
+
+# logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# build output: `bun run build` puts the binary in dist/ (the CLI runs from src on Bun otherwise)
+dist/
+.*.bun-build
+build/
+coverage/
+*.tsbuildinfo
+.cache/
+
+# local environment
+.env
+.env.*
+!.env.example
+
+# editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local settings, credentials and run state
+.claude/
+.codex/
+.musher/
+runs.sqlite
+runs.sqlite-wal
+runs.sqlite-shm
+/musher.yaml
+/musher.dry-run.yaml
+
+# scratch
+.spike/

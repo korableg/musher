@@ -1,0 +1,13 @@
+#!/bin/sh
+# musher: the CLI from its sources on Bun, from any directory (a symlink in ~/.local/bin works too).
+# The symlink chain is followed with readlink alone (no realpath: older macOS has none).
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname "$self")/$link ;;
+    esac
+done
+here=$(cd "$(dirname "$self")" && pwd -P)
+exec bun "$here/../src/cli/app.ts" "$@"

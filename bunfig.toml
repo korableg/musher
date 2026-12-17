@@ -1,0 +1,4 @@
+[test]
+# MUSHER_STATUS=off: no test puts the run status into the terminal it runs in; MUSHER_SPLASH=off: no test plays run's
+# splash; no Claude login from the environment
+preload = ["./tests/setup.ts"]

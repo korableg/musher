@@ -1,0 +1,479 @@
+// The contract between musher and a scenario: the scenario is a gRPC server of `ScenarioService` (h2c on the unix socket
+// MUSHER_SCENARIO_SOCKET names), musher its only client. The process, the session's order, replay and errors are in
+// musher's README.md («Свой сценарий»). No go_package: set it with protoc's M flag.
+
+syntax = "proto3";
+
+package musher.scenario.v1;
+
+import "google/protobuf/struct.proto";
+
+// ----------------------------------------------------------------------------------------------------------- forms
+
+enum Level {
+  LEVEL_UNSPECIFIED = 0; // info
+  LEVEL_INFO = 1;
+  LEVEL_WARNING = 2;
+  LEVEL_DANGER = 3;
+}
+
+message Block {
+  optional string title = 1;
+  Level level = 2;
+  string text = 3; // shown line by line as given
+  bool markdown = 4; // `text` is markdown
+  bool collapsed = 5; // shown on demand, not with the form
+}
+
+message Question {
+  string question = 1;
+  optional string why = 2;
+  repeated string options = 3; // none: the developer's own text only
+  int32 recommended = 4; // 0-based option
+}
+
+enum FieldType {
+  FIELD_TYPE_UNSPECIFIED = 0; // text
+  FIELD_TYPE_TEXT = 1; // one line
+  FIELD_TYPE_MULTILINE = 2; // several lines; with a `default`, the developer edits that text
+  FIELD_TYPE_CONFIRM = 3; // yes or no; `default` "true": yes
+}
+
+message Field {
+  string name = 1;
+  string label = 2; // default: the name
+  FieldType type = 3;
+  optional string default = 4;
+  repeated string after = 5; // choices by name: asked only once one of them is taken; none: before the
+  // choice, whatever it is
+}
+
+// Whether a choice takes the developer's text (`AskResult.comment`).
+enum Comment {
+  COMMENT_UNSPECIFIED = 0; // no text
+  COMMENT_OPTIONAL = 1; // text or none; none: the scenario's own default
+  COMMENT_REQUIRED = 2; // text, never empty
+}
+
+message Choice {
+  string name = 1; // `AskResult.choice`
+  string label = 2; // default: the name
+  Comment comment = 3;
+  Level level = 4; // LEVEL_DANGER: the developer confirms it again
+}
+
+message AskCall {
+  string title = 1;
+  repeated Block blocks = 2;
+  repeated Question questions = 3;
+  repeated Field fields = 4;
+  repeated Choice choices = 5; // none: a form of questions and fields only
+  optional string default = 6; // the expected choice by name; none: no default
+}
+
+// Exactly one is set: `confirm` for FIELD_TYPE_CONFIRM, `text` for the others.
+message FieldValue {
+  optional string text = 1;
+  optional bool confirm = 2;
+}
+
+// Exactly one is set.
+message Answer {
+  optional int32 option = 1; // 0-based, one of the question's options
+  optional string text = 2; // the developer's own, not empty
+}
+
+// The developer's raw input, checked by musher against the form: the choice exists, the comment fits its `Comment`,
+// an answer per question, a value per field of its type. What it means is the scenario's to decide.
+message AskResult {
+  optional string choice = 1; // none: a form without choices
+  optional string comment = 2; // of a choice that takes text, or of a form without choices; none: no text
+  repeated Answer answers = 3; // in question order
+  map<string, FieldValue> values = 4; // every field by name, its default when untouched (TEXT and MULTILINE
+  // without one: "", CONFIRM: false); none for a field whose `after` the
+  // choice isn't in
+}
+
+// ----------------------------------------------------------------------------------------------- actions' messages
+
+enum Provider {
+  PROVIDER_UNSPECIFIED = 0; // refused: the node fails at the call
+  PROVIDER_ANTHROPIC = 1; // Claude Code
+  PROVIDER_OPENAI = 2; // Codex
+}
+
+// musher's scale; each provider maps it onto its own.
+enum Effort {
+  EFFORT_UNSPECIFIED = 0; // the provider's default
+  EFFORT_MINIMAL = 1;
+  EFFORT_LOW = 2;
+  EFFORT_MEDIUM = 3;
+  EFFORT_HIGH = 4;
+  EFFORT_XHIGH = 5;
+  EFFORT_MAX = 6;
+}
+
+message Agent {
+  string name = 1; // shown in the log; `@name` addresses the agent during a run
+  Provider provider = 2;
+  string model = 3; // passed to the provider as is
+  Effort effort = 4;
+  string definition = 5; // the agent's .md: frontmatter (description, tools) and the system prompt
+  optional int32 timeout = 6; // seconds per call; none: no limit
+  bool read_only = 7; // asks the agent not to modify files; shared mounts may be writable
+}
+
+// `output_schema` is a JSON Schema in the strict form; anything else fails the node before any agent of the action
+// starts:
+//   - the root is `type: object`;
+//   - only the keywords `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`,
+//     `$ref`, `$defs`, `definitions`, `description`, `title`, `pattern`, `format`, `minimum`, `maximum`,
+//     `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minItems`, `maxItems`;
+//   - every object has `properties`, `additionalProperties: false` and every property in `required` (a field that
+//     may be missing is nullable: `type: [T, "null"]` or `anyOf [T, {type: null}]`);
+//   - a `$ref` stands alone.
+message AgentCall {
+  Agent agent = 1; // required
+  string label = 2; // required, non-empty: the call's answer and session are kept by label and
+  // call number
+  string prompt = 3; // the prompt of a fresh session
+  google.protobuf.Struct output_schema = 4; // required: the answer's JSON Schema, in the strict form above
+  optional string resume = 5; // a `session` from an earlier AgentResult: the agent goes on in it
+  optional string resume_prompt = 6; // sent instead of `prompt` when the session goes on
+  optional string cwd = 7; // default: input.repo
+  bool leaves_no_files = 8; // remove new untracked files; overlapping calls in this action run in order
+  bool scenario_presentation = 9; // the scenario presents the answer; human CLI hides the machine final
+}
+
+message AgentResult {
+  google.protobuf.Struct answer = 1; // an object that fits `output_schema` (numbers as doubles)
+  optional string session = 2; // opaque: pass it back as `AgentCall.resume`
+}
+
+// The results go up once every call has answered. A failed call fails the node once the others are done; their
+// answers are kept, so a resume asks only the calls that have none.
+message AgentsCall {
+  repeated AgentCall calls = 1;
+  bool sequential = 2; // one after another instead of at once
+}
+
+message AgentsResult {
+  repeated AgentResult results = 1; // one per call, in the order of the calls
+}
+
+message ExecCall {
+  repeated string argv = 1; // no shell; an empty argument is dropped
+  optional string cwd = 2; // default: input.repo
+  map<string, string> env = 3; // on top of musher's environment
+  optional int32 timeout = 4; // seconds, default 600
+  bool in_dry_run = 5; // runs in a dry run too; otherwise a dry run answers from musher.dry-run.yaml
+  // `commands:` by the node id
+  // Suppress live stdout/stderr events only. Results, journal and failure reporting are unchanged.
+  // False (including absent) keeps streaming enabled.
+  bool quiet_output = 6;
+}
+
+// A command that ran, whatever its exit code. One that couldn't start or didn't finish fails the node.
+message ExecResult {
+  string output = 1; // stdout and stderr together, colours stripped, trimmed
+  int32 exit_code = 2;
+}
+
+// The run's worktree `<repo>/.worktrees/<repo>-<name>-musher` on `branch` (taken by another run: `<name>-2` on
+// `<branch>-2`), reused on a re-run; the repo is `GitCall.cwd`. A dry run uses a scratch repo.
+// `reuse`: a worktree of this name (or `<name>-N`) another run left with work the base lacks — uncommitted changes or
+// commits not in it — is taken over on its own branch instead; one a live run drives fails the node.
+message GitWorktree {
+  string name = 1;
+  string branch = 2;
+  optional string base = 3; // default: --base, else the freshly fetched default branch of origin
+  bool reuse = 4;
+}
+
+message Workspace {
+  string repo = 1;
+  string name = 2;
+  string branch = 3;
+  string workdir = 4;
+  string base_commit = 5;
+}
+
+// Everything in the worktree committed, once: a re-run finds the commit made (HEAD has this message and tree).
+message GitCommit {
+  string message = 1;
+}
+
+message Committed {
+  string message = 1;
+  bool committed = 2; // false: nothing to commit
+}
+
+// A dry run pushes nothing.
+message GitPush {
+  string branch = 1; // required, non-empty
+}
+
+message Pushed {
+  string branch = 1;
+  bool pushed = 2; // false: a dry run
+}
+
+message GitRevision {}
+
+message Revision {
+  string tree = 1; // the tree hash of the worktree as `git add -A` would stage it; "" outside git
+}
+
+// Never runs the repo's hooks.
+message GitCall {
+  optional string cwd = 1; // default: input.repo; for `worktree` the repo it branches from
+  oneof op {
+    GitWorktree worktree = 2; // → Workspace
+    GitCommit commit = 3; // → Committed
+    GitPush push = 4; // → Pushed
+    GitRevision revision = 5; // → Revision
+  }
+}
+
+// The case of the call's op. An op that fails fails the node.
+message GitResult {
+  oneof result {
+    Workspace worktree = 1;
+    Committed commit = 2;
+    Pushed push = 3;
+    Revision revision = 4;
+  }
+}
+
+message LoopProgress {
+  int32 index = 1; // from 1; past `total`: the loop is done
+  int32 total = 2;
+  string item = 3;
+}
+
+// A log line under the step at hand, a loop's progress, or both.
+message SayCall {
+  string text = 1; // empty: no line
+  Level level = 2;
+  optional LoopProgress loop = 3;
+  bool markdown = 4; // render text as Markdown in the human CLI
+}
+
+message SayResult {}
+
+// --------------------------------------------------------------------------------------------------------- actions
+
+message Action {
+  oneof action {
+    AgentsCall agents = 1; // → AgentsResult
+    ExecCall exec = 2; // → ExecResult
+    GitCall git = 3; // → GitResult
+    AskCall ask = 4; // → AskResult, in a later session: the run waits for the developer
+    SayCall say = 5; // → SayResult
+  }
+}
+
+message ActionResult {
+  oneof result {
+    AgentsResult agents = 1;
+    ExecResult exec = 2;
+    GitResult git = 3;
+    AskResult ask = 4;
+    SayResult say = 5;
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------ view
+
+enum StageMark {
+  STAGE_MARK_UNSPECIFIED = 0;
+  STAGE_MARK_BEHIND = 1; // passed through: some of its steps ran
+  STAGE_MARK_PASSED_BY = 2; // behind, but none of its steps ran
+  STAGE_MARK_CURRENT = 3;
+  STAGE_MARK_AHEAD = 4;
+}
+
+enum NodeMark {
+  NODE_MARK_UNSPECIFIED = 0;
+  NODE_MARK_DONE = 1;
+  NODE_MARK_CURRENT = 2;
+  NODE_MARK_AHEAD = 3;
+  NODE_MARK_SKIPPED = 4;
+}
+
+message StageNode {
+  string id = 1; // a step's id (`Position.node`)
+  NodeMark mark = 2;
+}
+
+message Stage {
+  string name = 1;
+  StageMark mark = 2;
+  repeated StageNode nodes = 3; // in the order a run passes them
+}
+
+// A limited route: taken `taken` times of `max` since its reset.
+message Limit {
+  string node = 1;
+  string outcome = 2;
+  int32 taken = 3;
+  int32 max = 4;
+}
+
+message Row {
+  repeated string cells = 1; // by column
+}
+
+message Table {
+  repeated string columns = 1; // the first names a row
+  repeated Row rows = 2;
+}
+
+// The run as of its checkpoint: musher stores it with the checkpoint and shows it as is.
+message View {
+  repeated Stage stages = 1; // in the order a run passes them; none: the run has no stages
+  repeated Limit limits = 2;
+  optional Table summary = 3; // `musher status <run>`; none: no summary
+  optional Workspace workspace = 5; // where the run works now (none: the run's repo); the supervisor works in it
+}
+
+// ---------------------------------------------------------------------------------------------- describe (tooling)
+
+message DescribeRequest {}
+
+// The first response to Open in each Run stream. Never stored with actions, checkpoints or replay state.
+message RuntimeEnvironment {
+  map<string, string> env = 1;
+  map<string, string> secret = 2; // launch variables whose values must stay out of argv and logs
+}
+
+message NodeInfo {
+  string id = 1;
+  optional string label = 2; // what the step is, beside its id
+  repeated string routes = 3; // one line per route in the scenario's own wording ("approve → commit",
+  // "broken → fix, max 2 → verify_escalate"), shown as is
+}
+
+message FlowInfo {
+  string name = 1;
+  string start = 2;
+  repeated NodeInfo nodes = 3; // flat, in the scenario's order (a sub-graph's nodes as `<chain>.<node>`)
+}
+
+message DescribeResponse {
+  string default_flow = 1; // `musher run` without --flow
+  repeated FlowInfo flows = 2;
+}
+
+// ------------------------------------------------------------------------------------------------------------- run
+
+message RunInput {
+  string request = 1; // `musher run "<request>"`
+  string repo = 2; // the repo the run was started in: every action's default cwd
+}
+
+// The step at hand. musher keeps it with the checkpoint and gives it back in `Resume` as it came.
+message Position {
+  string flow = 1; // the run's flow: it never changes
+  string node = 2; // the step's id: the key of its saved progress, its log, dry-run answers,
+  // --skip
+  optional string label = 3; // shown instead of the id (default: the id)
+  bool can_skip = 4; // the developer may pass the step by (SkipNow)
+}
+
+message Resume {
+  Position position = 1; // the last checkpoint's `next`, as it came
+  bytes data = 2; // the last checkpoint's `data`, as it came
+}
+
+message Open {
+  string run = 1;
+  RunInput input = 2; // in every session, never in `data`
+  optional string flow = 3; // a start: --flow (none: the scenario's default); a resume: the run's flow
+  repeated string skip = 4; // --skip node ids, as the run started with; checked at a start
+  // (ERROR_REASON_INVALID_SKIP)
+  repeated string routes = 5; // --route overrides `node:outcome:field=value`, as the run started with;
+  // checked at a start (ERROR_REASON_INVALID_ROUTE)
+  optional Resume resume = 6; // none: a new run
+}
+
+// What the developer (the supervisor) said that holds for the rest of the run: the scenario takes it into the step's
+// checkpoint data. A remark no committed checkpoint took comes again in the next session.
+message Remark {
+  string text = 1;
+}
+
+// The developer passes the step at hand by: the scenario answers a Checkpoint with `skipped` and the data as it was
+// before the step (plus the remarks it took).
+message SkipNow {}
+
+// musher → the scenario.
+message RunRequest {
+  oneof kind {
+    Open open = 1; // the first message, and only the first
+    ActionResult result = 2; // the pending action's result
+    Remark remark = 3; // only while an action is pending, before its result; no answer
+    SkipNow skip_now = 4; // instead of the pending action's result; only at a position with can_skip
+  }
+}
+
+enum Status {
+  STATUS_UNSPECIFIED = 0; // off the contract: the node fails (at a start: the start is refused)
+  STATUS_NEXT = 1; // the run goes on at `next`, in this session
+  STATUS_DONE = 2; // the run is over: the work is finished
+  STATUS_STOPPED = 3; // the run is over: the developer stopped it (a gate's abort, a rejected plan)
+}
+
+// The first checkpoint of a start (after runtime): `outcome` "", STATUS_NEXT, `next` the first step.
+message Checkpoint {
+  string outcome = 1; // the finished step's outcome: free text for the log, musher never compares it
+  bytes data = 2; // the scenario's whole state, opaque: musher gives it back only in Resume
+  optional string key = 3; // the run's alias (`musher resume <key>`); unset: as it was
+  Status status = 4;
+  optional Position next = 5; // set exactly when `status` is STATUS_NEXT; otherwise the node fails
+  View view = 6;
+  bool skipped = 7; // the step was passed by (--skip, its own predicate, SkipNow) and did no work
+}
+
+// The scenario → musher.
+message RunResponse {
+  oneof kind {
+    Action action = 1; // the step's next action: musher answers its result
+    Checkpoint checkpoint = 2; // a step is over (or the run starts): musher commits it
+    RuntimeEnvironment runtime = 3; // required once after Open on start and resume, before any action or checkpoint
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------- errors
+
+// google.rpc.ErrorInfo.reason of an error status: the value's name, with ErrorInfo.domain "musher.scenario.v1".
+// Each value names its status code and its metadata keys.
+enum ErrorReason {
+  ERROR_REASON_UNSPECIFIED = 0;
+  ERROR_REASON_NODE_FAILED = 1; // INTERNAL. The step's work failed, or its outcome has no route. Metadata:
+  // `flow`, `node`. The run fails at the node, resumable
+  ERROR_REASON_NONDETERMINISTIC_STEP = 2; // INTERNAL. A step run again asked something else than its saved progress
+  // says. Metadata: `flow`, `node`, `action` (1-based). As ERROR_REASON_NODE_FAILED
+  ERROR_REASON_UNKNOWN_FLOW = 3; // INVALID_ARGUMENT. Open names no flow of the scenario, or the flow of
+  // `Resume.position` is gone. Metadata: `flow`
+  ERROR_REASON_UNKNOWN_NODE = 4; // INVALID_ARGUMENT. The node of `Resume.position` is gone from the flow.
+  // Metadata: `flow`, `node`
+  ERROR_REASON_INVALID_STATE = 5; // INVALID_ARGUMENT. `Resume.data` isn't this scenario's, or doesn't fit the
+  // flow as it is now. Metadata: `flow`, `node`
+  ERROR_REASON_INVALID_REQUEST = 6; // INVALID_ARGUMENT. Off the session's order: the first RunRequest isn't Open; a second
+  // Open; a result or skip_now with no action pending; a result without a case;
+  // skip_now at a position without can_skip
+  ERROR_REASON_SCENARIO_FAILED = 7; // INTERNAL. An unexpected failure outside a step's work: Describe, the start,
+  // routing, the view
+  ERROR_REASON_INVALID_SKIP = 8; // INVALID_ARGUMENT. `skip` names a node not in the flow, or one the scenario
+  // can't pass by. Metadata: `flow`, `node`
+  ERROR_REASON_INVALID_ROUTE = 9; // INVALID_ARGUMENT. A `routes` entry that can't be parsed or applied.
+  // Metadata: `flow`, `route`
+}
+
+// --------------------------------------------------------------------------------------------------------- service
+
+service ScenarioService {
+  rpc Run(stream RunRequest) returns (stream RunResponse); // a session: one per `musher run` or `musher resume`
+  rpc Describe(DescribeRequest) returns (DescribeResponse); // read-only, for tooling; never during a session
+}

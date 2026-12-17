@@ -1,0 +1,1 @@
+export const CODEX_PROTOCOL_VERSION = '0.178.0';
