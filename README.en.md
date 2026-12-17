@@ -1,6 +1,5 @@
-# Musher
-
-**A framework for running autonomous agents**
+![Musher](assets/musher.png)
+# A framework for running autonomous agents
 
 You define the workflow and decide what agents can access.
 Agents run commands on their own inside a Musher sandbox.
