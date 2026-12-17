@@ -40,6 +40,10 @@ const PARAMS_ENV = 'MUSHER_SCENARIO_PARAMS';
 /** sun_path holds 104 bytes on macOS (108 on Linux), the terminating NUL among them. */
 export const MAX_SOCKET_PATH = 103;
 
+export class ScenarioSocketPathTooLong extends Error {
+  override name = 'ScenarioSocketPathTooLong';
+}
+
 /** The process as the client needs it: its output, its end, a signal. */
 export type ScenarioProcess = Pick<StdioTransport, 'stdout' | 'stderr' | 'exited' | 'kill'>;
 
@@ -154,7 +158,7 @@ export class ScenarioClient {
     const [command, ...args] = opts.argv;
     if (command === undefined) throw new Error('scenario: an empty command');
     if (Buffer.byteLength(opts.socketPath) > MAX_SOCKET_PATH) {
-      throw new Error(
+      throw new ScenarioSocketPathTooLong(
         `scenario: the socket path ${opts.socketPath} is longer than ${MAX_SOCKET_PATH} bytes — a shorter MUSHER_STATE_DIR`,
       );
     }

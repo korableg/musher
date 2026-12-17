@@ -695,14 +695,22 @@ test('doctor checks network policy only after sbx is available and reports its a
   }
 });
 
-function doctorScenario(runtime: RuntimeEnvironment): ScenarioPeer & { received: string[]; closed: boolean } {
+function doctorScenario(runtime: RuntimeEnvironment): ScenarioPeer & {
+  received: string[];
+  descriptions: number;
+  closed: boolean;
+} {
   const received: string[] = [];
   return {
     alive: true,
     received,
+    descriptions: 0,
     closed: false,
     open: async () => undefined,
-    describe: async () => create(DescribeResponseSchema, { defaultFlow: 'main', flows: [{ name: 'main' }] }),
+    async describe() {
+      this.descriptions++;
+      return create(DescribeResponseSchema, { defaultFlow: 'main', flows: [{ name: 'main' }] });
+    },
     async *run(requests) {
       for await (const request of requests) {
         const kind = request.kind?.case;
@@ -720,6 +728,57 @@ function doctorScenario(runtime: RuntimeEnvironment): ScenarioPeer & { received:
     },
   };
 }
+
+test('doctor --scenario stops after Describe even when Claude is configured', async () => {
+  const f = fixture();
+  const config = resolveConfig(MusherConfig.parse({ providers: { anthropic: {} }, runtime: { sbx: f.config } }), f.dir);
+  const peer = doctorScenario({ env: {}, secret: {} });
+  const rows = await doctor(settingsOf(config), { scenarioOnly: true, connectScenario: () => peer, sbxCall: f.call });
+  expect(rows).toEqual([expect.objectContaining({ check: 'scenario', ok: true, flows: ['main'] })]);
+  expect(peer).toMatchObject({ descriptions: 1, received: [], closed: true });
+  expect(f.calls).toEqual([]);
+});
+
+test('doctor validates the default flow even when sbx is unavailable', async () => {
+  const f = fixture();
+  const config = resolveConfig(MusherConfig.parse({ scenario: { command: ['fixture'] } }), f.dir);
+  for (const scenarioOnly of [false, true]) {
+    const peer = doctorScenario({ env: {}, secret: {} });
+    peer.describe = async () => create(DescribeResponseSchema, { defaultFlow: 'missing', flows: [{ name: 'main' }] });
+    const result = doctor(settingsOf(config), {
+      scenarioOnly,
+      connectScenario: () => peer,
+      sbxCall: async () => ({ code: 127, out: 'sbx unavailable' }),
+    });
+    if (scenarioOnly) {
+      await expect(result).rejects.toThrow('default flow "missing"');
+    } else {
+      const rows = await result;
+      expect(rows.find(({ check }) => check === 'scenario')?.ok).toBe(false);
+      expect(rows.find(({ check }) => check === 'sbx')?.ok).toBe(false);
+    }
+    expect(peer.closed).toBe(true);
+    expect(peer.received).toEqual([]);
+  }
+});
+
+test('a failed Describe leaves other checks available without falling back to host credentials', async () => {
+  const f = fixture();
+  const config = resolveConfig(MusherConfig.parse({ providers: { anthropic: {} }, runtime: { sbx: f.config } }), f.dir);
+  const peer = doctorScenario({ env: {}, secret: {} });
+  peer.describe = async () => {
+    throw new Error('private-diagnostic');
+  };
+  const rows = await doctor(settingsOf(config), { connectScenario: () => peer, sbxCall: f.call });
+  expect(rows.find(({ check }) => check === 'scenario')?.ok).toBe(false);
+  expect(rows.find(({ check }) => check === 'sbx network policy')?.ok).toBe(true);
+  expect(rows.find(({ check }) => check === 'plugins')?.ok).toBe(true);
+  expect(rows.find(({ check }) => check === 'claude login')?.checked).toBe(false);
+  expect(JSON.stringify(rows)).not.toContain('private-diagnostic');
+  expect(peer.closed).toBe(true);
+  expect(peer.received).toEqual([]);
+  expect(f.calls.some(([name]) => name === 'create')).toBe(false);
+});
 
 test('agents, commands and doctor reject plain Claude credentials even with an empty secrets list', async () => {
   for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']) {
@@ -796,6 +855,7 @@ test('doctor reads scenario credentials from the first Run response and checks o
     detail: 'ANTHROPIC_API_KEY inside sbx',
   });
   expect(rows.find(({ check }) => check === 'plugins')?.ok).toBe(true);
+  expect(peer.descriptions).toBe(1);
   expect(peer.received).toEqual(['open']);
   expect(peer.closed).toBe(true);
   expect([...f.names]).toEqual(['existing-sandbox']);
