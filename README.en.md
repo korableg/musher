@@ -14,7 +14,7 @@ an interrupted run.
 bun add -g github:korableg/musher
 ```
 
-[Русский](README.md) · [Guide in Russian](GUIDE.md) · [MIT](LICENSE)
+[Русский](README.md) · [Guide](GUIDE.en.md) · [MIT](LICENSE)
 
 View this README as slides with `mdp -f -c README.en.md`.
 
@@ -228,16 +228,45 @@ Run `musher --version` to check the installation and
 If your shell cannot find `musher`, add Bun’s bin directory
 to `PATH` with `export PATH="$(bun pm bin -g):$PATH"`.
 
+After configuring your graph, check your setup with [musher doctor](#musher-doctor).
+
+---
+
+## musher doctor
+
+After configuring your graph, check the scenario and environment.
+
+```sh
+musher doctor
+```
+
+Musher uses the path from `--config` or, if omitted, `MUSHER_CONFIG`.
+If neither is set, Musher reads `~/.musher/musher.yaml`.
+If the path is a directory, Musher looks for `musher.yaml` inside it.
+
+With `--scenario`, Musher checks only the config and graph descriptions.
+The full check also covers `sbx`, network policy and provider settings.
+Musher may ask the scenario for its environment and create a temporary VM.
+
+```text
+✓  Check passed
+✗  Check failed. The command exits with code 1
+!  Warning
+·  Check skipped
+```
+
+Passing these checks does not guarantee access to the model API.
+
 ---
 
 ## Developing and testing scenarios
 
-Set the scenario's startup command and parameters in `musher.yaml`.
-For a single run, use `--set` to override a parameter or `--route`
-to try a different transition in the graph.
+Set the scenario's command and parameters in `musher.yaml`. For one run,
+use `--set` to override a parameter or `--route` to change a transition.
 
-- `musher check` validates the config and requests the graphs.
-- `musher doctor` checks the sandbox and authentication settings.
+For development and CI, use `musher doctor --scenario`. It validates
+the config, starts the scenario and requests graph descriptions via
+gRPC `Describe`. You don't need `sbx` or provider credentials.
 
 **Dry runs.** With `--dry-run`, Musher reads agent responses and
 command results from `musher.dry-run.yaml`. Commands marked
@@ -266,4 +295,4 @@ If you find one it can't handle yet, tell me about it in
 **I welcome contributions.** Share your scenarios, suggest ideas,
 or open a pull request to improve the code or documentation.
 
-[How to prepare a pull request](CONTRIBUTING.md)
+[How to prepare a pull request](CONTRIBUTING.en.md)
