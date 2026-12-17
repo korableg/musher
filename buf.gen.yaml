@@ -1,0 +1,19 @@
+# `bun run proto:gen`: the TypeScript of the scenario contract (`proto/`: musher/scenario/v1/scenario.proto and the vendored
+# google/rpc/error_details.proto) by `buf` and `protoc-gen-es` — messages, the `ScenarioService` service descriptor and
+# `ErrorInfo` — into `src/scenario/gen/` (musher's client) and `examples/hello/gen/` (the example's server: it imports
+# nothing of musher). Generated code is committed; run this after every change of a .proto.
+version: v2
+clean: true
+inputs:
+  - directory: .
+plugins:
+  - local: protoc-gen-es
+    out: src/scenario/gen
+    opt:
+      - target=ts
+      - import_extension=.ts
+  - local: protoc-gen-es
+    out: examples/hello/gen
+    opt:
+      - target=ts
+      - import_extension=.ts

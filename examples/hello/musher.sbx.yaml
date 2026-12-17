@@ -1,0 +1,26 @@
+# Replace both your-codex-model entries with a model available to your account before a live run.
+params:
+  writer:
+    provider: openai
+    model: your-codex-model
+    effort: high
+
+scenario:
+  command: [bun, scenario.ts]
+
+runtime:
+  sbx:
+    template: your-sbx-template        # Replace with the name of your local template before a live run.
+    pull: never
+    secrets: []
+
+providers:
+  openai:
+    home: ~/.musher/codex
+
+supervisor:
+  path: agents/supervisor.md
+  provider: openai
+  model: your-codex-model
+  effort: high
+  timeout: 120

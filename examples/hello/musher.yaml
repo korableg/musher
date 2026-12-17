@@ -1,0 +1,17 @@
+# A minimal scenario: settings here; the flows, their routing and their agents in scenario.ts next to this file — a process musher talks to.
+params: {}
+
+scenario:
+  command: [bun, scenario.ts]          # any program serving musher's ScenarioService service (proto/musher/scenario/v1/scenario.proto) on $MUSHER_SCENARIO_SOCKET
+
+runtime:
+  sbx:
+    template: your-sbx-template        # Replace with the name of your local template before a live run.
+    pull: never
+
+providers:
+  anthropic: {}                        # the writer's provider: `musher doctor` checks its login
+
+# The developer's messages during a run go to musher's own agent: it answers, keeps a remark for the rest of the run,
+# passes instructions to the agents at work. No `prompt:` — musher's built-in one, over musher's journal of the run.
+supervisor: {path: agents/supervisor.md, provider: anthropic, model: sonnet, effort: low, timeout: 120}

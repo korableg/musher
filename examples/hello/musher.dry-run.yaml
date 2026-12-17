@@ -1,0 +1,4 @@
+# Canned answers for `musher run --dry-run`, per node id; a list goes by call number (the last one repeats).
+agents:
+  write: [{text: "Первая версия заметки."}, {text: "Заметка, короче."}]
+  supervisor: {reply: "Понял, учту до конца прогона.", remark: "Keep the note under five lines.", instructions: []}

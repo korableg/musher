@@ -1,0 +1,18 @@
+# From the project root, copy this file to musher.yaml, then try
+# bin/musher run --config . --dry-run --dry-run-script examples/hello/musher.dry-run.yaml "Write a note"
+# For a live run, replace your-sbx-template with a local template containing the provider CLI.
+scenario:
+  command: [bun, examples/hello/scenario.ts]
+
+runtime:
+  sbx:
+    template: your-sbx-template
+    pull: never
+
+providers:
+  anthropic: {}
+
+supervisor:
+  path: agents/supervisor.md
+  provider: anthropic
+  model: sonnet

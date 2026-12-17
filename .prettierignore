@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.claude/
+src/provider/openai/codex_protocol/
+src/scenario/gen/
+examples/hello/gen/
+*.md
+*.json
+*.yaml
+*.yml
+*.proto

@@ -1,0 +1,11 @@
+{
+  "name": "musher-hello",
+  "private": true,
+  "description": "musher's example scenario: a gRPC server of musher's ScenarioService service on MUSHER_SCENARIO_SOCKET",
+  "type": "module",
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.16.0",
+    "@connectrpc/connect": "^2.2.0",
+    "@connectrpc/connect-node": "^2.2.0"
+  }
+}
