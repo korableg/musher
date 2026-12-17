@@ -4,7 +4,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -16,6 +16,7 @@ import type { ErrorReport } from '../src/engine/error_history.ts';
 import type { RunDetail, RunInfo } from '../src/engine/runs.ts';
 import { SqliteStore } from '../src/engine/sqlite_store.ts';
 import type { RunStatus } from '../src/engine/store.ts';
+import { MAX_SOCKET_PATH } from '../src/scenario/client.ts';
 import { agentCall, fakeFlow, FakeScenario, fakeScenario, type Work } from './fake_scenario.ts';
 import { END, retry } from './routes.ts';
 import { canListen, warnIfNoSockets } from './sockets.ts';
@@ -588,21 +589,6 @@ describe("the scenario's process (examples/hello)", () => {
     },
   );
 
-  helloTest(
-    "check: the scenario starts and describes its flows, the supervisor's files are there — without a run",
-    async () => {
-      const checked = await musher(['check', '--config', CONFIG]);
-      expect([checked.code, strip(checked.out).split('\n')]).toEqual([
-        0,
-        ['✓ hello', expect.stringMatching(/^✓ supervisor: .*agents\/supervisor\.md, встроенный промпт$/), ''],
-      ]);
-      const dir = copyHello('musher-check-');
-      writeFileSync(join(dir, 'scenario.ts'), 'process.exit(3);\n');
-      const broken = await musher(['check', '--config', dir]);
-      expect([broken.code, broken.err]).toEqual([2, expect.stringContaining('scenario start: scenario exited (')]);
-    },
-  );
-
   test("the contract is the whole tie: hello imports Node's modules, its own generated code and the gRPC runtime only", () => {
     const source = readFileSync(join(HELLO, 'scenario.ts'), 'utf8');
     const imports = new Bun.Transpiler({ loader: 'ts' }).scanImports(source).map((i) => i.path);
@@ -619,6 +605,106 @@ describe("the scenario's process (examples/hello)", () => {
       2,
       expect.stringContaining('scenario ./missing-binary: scenario start: scenario exited ('),
     ]);
+  });
+});
+
+describe('musher doctor', () => {
+  const runtime = { sbx: { binary: '/usr/bin/true' } };
+
+  test('replaces check and documents the scenario-only mode', async () => {
+    const help = await musher(['--help']);
+    expect(help.out).toContain('doctor');
+    expect(help.out).not.toMatch(/^\s+check\s/m);
+    const options = await musher(['doctor', '--help']);
+    expect(options.out).toContain('--scenario');
+    expect(options.out).toContain('--config');
+    const unknown = await musher(['check']);
+    expect(unknown.code).not.toBe(0);
+    expect(unknown.err).toContain("unknown command 'check'");
+  });
+
+  test('doctor skips a missing scenario unless --scenario requires one', async () => {
+    const dir = tempDir('musher-doctor-');
+    writeFileSync(join(dir, 'musher.yaml'), JSON.stringify({ runtime }));
+    const full = await musher(['doctor', '--config', dir]);
+    expect(full.code).toBe(0);
+    expect(full.out).toContain('· scenario');
+    expect(full.out).toContain('✓ sbx network policy');
+    const only = await musher(['doctor', '--scenario', '--config', dir]);
+    expect([only.code, only.err]).toEqual([2, expect.stringContaining('no scenario:')]);
+    writeFileSync(join(dir, 'musher.yaml'), 'scenario: {}\n');
+    expect((await musher(['doctor', '--scenario', '--config', dir])).code).toBe(2);
+    expect((await musher(['doctor', '--config', dir])).code).toBe(2);
+  });
+
+  test('doctor reports a long socket path and an unusable TMPDIR separately from scenario failures', () => {
+    const dir = tempDir('musher-doctor-');
+    const config = join(dir, 'musher.yaml');
+    writeFileSync(config, JSON.stringify({ scenario: { command: ['private-command'] }, runtime }));
+    const long = join(dir, 'x'.repeat(MAX_SOCKET_PATH));
+    mkdirSync(long);
+    for (const tmp of [long, config]) {
+      const full = spawnSync(join(ROOT, 'bin', 'musher'), ['doctor', '--config', config], {
+        cwd: dir,
+        env: { ...process.env, TMPDIR: tmp },
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      expect(full.status).toBe(1);
+      expect(full.stdout).toContain('TMPDIR');
+      const problem = tmp === long ? `socket path exceeds ${MAX_SOCKET_PATH} bytes` : 'could not create';
+      expect(full.stdout).toContain(problem);
+      expect(full.stdout).toContain('✓ sbx network policy');
+      expect(full.stdout + full.stderr).not.toContain('doctor --scenario');
+      expect(full.stdout + full.stderr).not.toContain('private-command');
+      expect(full.stdout + full.stderr).not.toContain(dir);
+    }
+    expect(readdirSync(long)).toEqual([]);
+  });
+
+  test('doctor reports a failed scenario and independent checks without leaking child output', async () => {
+    const dir = tempDir('musher-doctor-');
+    const script = 'echo "$MUSHER_SCENARIO_STATE_DIR" > state-path; echo private-scenario-output >&2; exit 3';
+    const config = { scenario: { command: ['/bin/sh', '-c', script] }, runtime };
+    writeFileSync(join(dir, 'musher.yaml'), JSON.stringify(config));
+    const full = await musher(['doctor', '--config', dir]);
+    expect(full.code).toBe(1);
+    expect(full.out).toContain('✗ scenario');
+    expect(full.out).toContain('musher doctor --scenario');
+    expect(full.out).toContain('✓ sbx network policy');
+    expect(full.out + full.err).not.toContain('private-scenario-output');
+    const path = readFileSync(join(dir, 'state-path'), 'utf8').trim();
+    expect(path).not.toBe('');
+    expect(existsSync(path)).toBe(false);
+    const only = await musher(['doctor', '--scenario', '--config', dir]);
+    expect(only.code).toBe(2);
+    expect(readFileSync(join(dir, 'state-path'), 'utf8').trim()).toBe(process.env.MUSHER_STATE_DIR!);
+  });
+
+  helloTest(
+    "doctor --scenario: the scenario describes its flows and the supervisor's files are there without a run",
+    async () => {
+      const checked = await musher(['doctor', '--scenario', '--config', CONFIG]);
+      expect([checked.code, strip(checked.out).split('\n')]).toEqual([
+        0,
+        ['✓ hello', expect.stringMatching(/^✓ supervisor: .*agents\/supervisor\.md, встроенный промпт$/), ''],
+      ]);
+      const dir = copyHello('musher-doctor-');
+      writeFileSync(join(dir, 'scenario.ts'), 'process.exit(3);\n');
+      const broken = await musher(['doctor', '--scenario', '--config', dir]);
+      expect([broken.code, broken.err]).toEqual([2, expect.stringContaining('scenario start: scenario exited (')]);
+    },
+  );
+
+  helloTest('doctor includes scenario flows and environment checks without a provider', async () => {
+    const dir = copyHello('musher-doctor-');
+    const config = { scenario: { command: ['bun', 'scenario.ts'] }, runtime };
+    writeFileSync(join(dir, 'musher.yaml'), JSON.stringify(config));
+    const full = await musher(['doctor', '--config', dir]);
+    expect(full.code).toBe(0);
+    expect(full.out).toContain('✓ hello');
+    expect(full.out).toContain('✓ sbx network policy');
+    expect(full.out).not.toContain('claude login');
   });
 });
 
