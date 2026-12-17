@@ -18,8 +18,10 @@ import {
   SbxRuntime,
   type SbxCall,
 } from '../runtime/sbx.ts';
+import { MAX_SOCKET_PATH, ScenarioSocketPathTooLong } from '../scenario/client.ts';
 import type { RunSession } from '../scenario/run_session.ts';
 import type { ScenarioPeer } from '../scenario/session.ts';
+import { FlowError } from './errors.ts';
 import { loadScenario, type LoadedScenario } from './scenario.ts';
 
 interface DoctorCheck {
@@ -28,9 +30,11 @@ interface DoctorCheck {
   detail: string;
   warning?: boolean;
   checked?: boolean;
+  flows?: readonly string[];
 }
 
 export interface DoctorOptions {
+  scenarioOnly?: boolean;
   sbxCall?: SbxCall;
   installedPlugins?: string; // Claude Code's plugin registry (tests)
   connectScenario?: () => ScenarioPeer;
@@ -39,6 +43,59 @@ export interface DoctorOptions {
 class DoctorSandboxCleanupError extends Error {}
 
 export async function doctor(settings: Settings, opts: DoctorOptions = {}): Promise<DoctorCheck[]> {
+  const checks: DoctorCheck[] = [];
+  let scratch: string | undefined;
+  let scenario: LoadedScenario | undefined;
+  let scenarioFailed = false;
+  try {
+    if (opts.scenarioOnly) {
+      scenario = await loadScenario(settings, opts.connectScenario);
+    } else if (settings.config.scenario || opts.connectScenario) {
+      try {
+        scratch = mkdtempSync(join(tmpdir(), 'm-'));
+        const isolated = { ...settings, stateDir: scratch, dryRun: false };
+        scenario = await loadScenario(isolated, opts.connectScenario, () => '');
+      } catch (error) {
+        scenarioFailed = true;
+        // A process or RPC error may include credentials. Report only known local causes.
+        const detail = !scratch
+          ? 'could not create a temporary directory for doctor. Check TMPDIR and its permissions'
+          : error instanceof FlowError && error.cause instanceof ScenarioSocketPathTooLong
+            ? `doctor socket path exceeds ${MAX_SOCKET_PATH} bytes. Set TMPDIR to a shorter path`
+            : 'could not start or describe the scenario. Run musher doctor --scenario for details';
+        checks.push({ check: 'scenario', ok: false, detail });
+      }
+    } else {
+      checks.push({ check: 'scenario', ok: true, checked: false, detail: 'not checked: no scenario configured' });
+    }
+    if (scenario) {
+      const flows = Object.keys(scenario.described.flows);
+      checks.push({ check: 'scenario', ok: true, detail: 'Describe succeeded', flows });
+    }
+    if (!opts.scenarioOnly) checks.push(...(await environmentChecks(settings, opts, scenario, scenarioFailed)));
+  } finally {
+    try {
+      await scenario?.close();
+    } catch {
+      checks.push({ check: 'scenario cleanup', ok: false, detail: 'could not close the scenario' });
+    }
+    if (scratch) {
+      try {
+        rmSync(scratch, { recursive: true, force: true });
+      } catch {
+        checks.push({ check: 'scenario cleanup', ok: false, detail: `could not remove ${scratch}` });
+      }
+    }
+  }
+  return checks;
+}
+
+async function environmentChecks(
+  settings: Settings,
+  opts: DoctorOptions,
+  scenario: LoadedScenario | undefined,
+  scenarioFailed: boolean,
+): Promise<DoctorCheck[]> {
   const { config } = settings;
   const checks: DoctorCheck[] = [];
   const row = (check: string, ok: boolean, detail: string) => checks.push({ check, ok, detail });
@@ -81,9 +138,13 @@ export async function doctor(settings: Settings, opts: DoctorOptions = {}): Prom
   }
 
   if (providers.has('anthropic')) {
-    if (sbxReady) {
+    if (!sbxReady) {
+      checks.push({ check: 'claude login', ok: true, checked: false, detail: 'not checked: sbx is unavailable' });
+    } else if (scenarioFailed) {
+      checks.push({ check: 'claude login', ok: true, checked: false, detail: 'not checked: scenario check failed' });
+    } else {
       try {
-        checks.push(await claudeInSandbox(settings, call, opts.connectScenario));
+        checks.push(await claudeInSandbox(settings, call, scenario));
       } catch (error) {
         row(
           'claude login',
@@ -91,8 +152,6 @@ export async function doctor(settings: Settings, opts: DoctorOptions = {}): Prom
           error instanceof DoctorSandboxCleanupError ? error.message : 'could not initialize the doctor sandbox',
         );
       }
-    } else {
-      checks.push({ check: 'claude login', ok: true, checked: false, detail: 'not checked: sbx is unavailable' });
     }
     attempt('plugins', () => {
       const dirs = resolvePlugins(config.providers.anthropic.plugins, opts.installedPlugins);
@@ -128,21 +187,19 @@ const CLAUDE_CHECK = CLAUDE_TOKENS.map((name) => `if [ -n "\${${name}:-}" ]; the
   '\n',
 );
 
-async function claudeInSandbox(settings: Settings, call: SbxCall, connect?: () => ScenarioPeer): Promise<DoctorCheck> {
+async function claudeInSandbox(settings: Settings, call: SbxCall, scenario?: LoadedScenario): Promise<DoctorCheck> {
   const check = 'claude login';
   const config = { ...settings.config.runtime.sbx, mounts: [] };
   if (!config.template) return { check, ok: false, detail: 'runtime.sbx.template is required to check Claude in sbx' };
   const stateDir = mkdtempSync(join(tmpdir(), 'm-'));
   const run = { id: 'doctor', stateDir, repo: stateDir };
-  let scenario: LoadedScenario | undefined;
   let session: RunSession | undefined;
   let overlay: RuntimeEnvironment = { env: {}, secret: {} };
   let pending = 'could not read the scenario runtime environment for the sbx check';
   const runtime = new SbxRuntime(config, { run, runtimeEnvironment: async () => overlay }, call);
   try {
-    rejectPlainClaudeCredentials(config.env); // reject unsafe configuration before opening a scenario
-    if (settings.config.scenario || connect) {
-      scenario = await loadScenario({ ...settings, stateDir, dryRun: false }, connect, () => '');
+    rejectPlainClaudeCredentials(config.env);
+    if (scenario) {
       session = await scenario.session.run({
         run: run.id,
         flow: scenario.described.default,
@@ -168,18 +225,18 @@ async function claudeInSandbox(settings: Settings, call: SbxCall, connect?: () =
     try {
       await session?.end();
     } finally {
-      try {
-        await scenario?.close();
-      } finally {
-        try {
-          await runtime.stop();
-          await removeRunSandbox(config, run, call);
-        } catch {
-          const { name, manifest } = sandboxLocation(run);
-          throw new DoctorSandboxCleanupError(`could not remove doctor sandbox ${name} (ownership: ${manifest})`);
-        }
-        rmSync(stateDir, { recursive: true, force: true });
-      }
+      await cleanup();
     }
+  }
+
+  async function cleanup() {
+    try {
+      await runtime.stop();
+      await removeRunSandbox(config, run, call);
+    } catch {
+      const { name, manifest } = sandboxLocation(run);
+      throw new DoctorSandboxCleanupError(`could not remove doctor sandbox ${name} (ownership: ${manifest})`);
+    }
+    rmSync(stateDir, { recursive: true, force: true });
   }
 }

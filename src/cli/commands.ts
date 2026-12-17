@@ -1,4 +1,4 @@
-/** The commands that only read (status, flows, nodes, check, doctor), discard and prune, as lines of text. */
+/** The commands that only read (status, flows, nodes, doctor), discard and prune, as lines of text. */
 
 import type { Settings } from '../config/settings.ts';
 import type { RunEnding } from '../core/events.ts';
@@ -206,12 +206,9 @@ export function nodesLines(described: Described): string[] {
   );
 }
 
-/**
- * What `musher check` shows: the scenario described its flows (a line per flow), and the supervisor's files, if any,
- * are there (musher.yaml was refused otherwise).
- */
-export function checkLines(settings: Settings, described: Described): string[] {
-  const lines = Object.keys(described.flows).map((name) => `${paint('✓', 'green')} ${name}`);
+/** A line per described flow, then the supervisor files validated when loading musher.yaml. */
+function scenarioLines(settings: Settings, flows: readonly string[]): string[] {
+  const lines = flows.map((name) => `${paint('✓', 'green')} ${cell(name)}`);
   const supervisor = settings.config.supervisor;
   if (supervisor !== null)
     lines.push(
@@ -220,7 +217,7 @@ export function checkLines(settings: Settings, described: Described): string[] {
   return lines;
 }
 
-/** The runtime's `doctor()`: sbx, its network policy, the logins of the providers. */
+/** `doctor --scenario` prints just the flows and supervisor. Full diagnostics also report the environment. */
 export async function doctorLines(
   settings: Settings,
   opts: DoctorOptions = {},
@@ -228,7 +225,9 @@ export async function doctorLines(
   const { doctor } = await import('../engine/doctor.ts'); // the runtime's modules only for this command
   const checks = await doctor(settings, opts);
   const widest = Math.max(0, ...checks.map((c) => c.check.length));
-  const lines = checks.map((c) => {
+  const lines = checks.flatMap((c) => {
+    const flows = c.flows ? scenarioLines(settings, c.flows) : [];
+    if (opts.scenarioOnly && c.flows) return flows;
     const mark = !c.ok
       ? paint('✗', 'red')
       : c.checked === false
@@ -237,7 +236,7 @@ export async function doctorLines(
           ? paint('!', 'yellow')
           : paint('✓', 'green');
     const detail = c.ok ? c.detail : paint(c.detail, 'red');
-    return `${mark} ${c.check.padEnd(widest)}  ${detail}`;
+    return [`${mark} ${c.check.padEnd(widest)}  ${detail}`, ...flows];
   });
   return { lines, ok: checks.every((c) => c.ok) };
 }

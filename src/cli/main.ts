@@ -1,5 +1,5 @@
 /**
- * The `musher` command line: run, resume, status, errors, discard, prune, flows, nodes, check, doctor. `main(argv, io)`
+ * The `musher` command line: run, resume, status, errors, discard, prune, flows, nodes, doctor. `main(argv, io)`
  * returns the exit code; `app.ts` is the process entry. The view is the Ink terminal when stdin and stdout are
  * terminals, plain lines otherwise, or JSON lines with `--jsonl`; `run` in a truecolor terminal opens with the splash
  * in front of Ink (`splashPlays`, `splash.ts`).
@@ -22,7 +22,6 @@ import { loadScript, type DryRunScript } from '../provider/dry_run.ts';
 import type { Described } from '../scenario/visit.ts';
 import { paint, setColors } from './ansi.ts';
 import {
-  checkLines,
   doctorLines,
   errorLines,
   flowsLines,
@@ -104,7 +103,6 @@ export async function main(argv: readonly string[], io: Io = processIo()): Promi
     withScenario(s, flowsLines),
   );
   addReading(program, cli, 'nodes', 'The nodes of the flows: label, kind, flows.', (s) => withScenario(s, nodesLines));
-  addCheck(program, cli);
   addDoctor(program, cli);
   try {
     await program.parseAsync([...argv], { from: 'user' });
@@ -394,27 +392,19 @@ async function withScenario<T>(settings: Settings, work: (described: Described) 
   }
 }
 
-function addCheck(program: Command, cli: Cli): void {
+function addDoctor(program: Command, cli: Cli): void {
   withConfig(
     program
-      .command('check')
-      .description(
-        'Check the scenario without running it: musher.yaml loads, the scenario starts and describes its flows.',
-      ),
-  ).action(async (opts: ConfigOptions) => {
-    const settings = load({ ...opts, set: [], route: [] });
-    cli.print(await withScenario(settings, (described) => checkLines(settings, described)));
-  });
-}
-
-function addDoctor(program: Command, cli: Cli): void {
-  withConfig(program.command('doctor').description('Check sbx and provider credentials for a live run.')).action(
-    async (opts: ConfigOptions) => {
-      const result = await doctorLines(load({ ...opts, set: [], route: [] }));
+      .command('doctor')
+      .description('Check the configuration, scenario, sbx, plugins and provider credentials for a live run.'),
+  )
+    .option('--scenario', 'only load musher.yaml and describe the scenario, without Run or sbx')
+    .action(async (opts: ConfigOptions & { scenario?: boolean }) => {
+      const settings = load({ ...opts, set: [], route: [] });
+      const result = await doctorLines(settings, { scenarioOnly: opts.scenario });
       cli.print(result.lines);
-      if (!result.ok) cli.code = EXIT_CODE.failed;
-    },
-  );
+      if (!result.ok) cli.code = opts.scenario ? EXIT_CODE.config : EXIT_CODE.failed;
+    });
 }
 
 function withConfig(command: Command): Command {
