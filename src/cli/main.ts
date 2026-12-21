@@ -31,6 +31,7 @@ import {
   runsTable,
   runStatus,
   storeLines,
+  worktreeLine,
   type Doomed,
 } from './commands.ts';
 import { CLI_KEYS, cliConfig } from './config.ts';
@@ -274,11 +275,7 @@ function addDiscard(program: Command, cli: Cli): void {
         if (id === undefined) throw new RunMissing(engine.redact(which));
         const owner = engine.owner({ id });
         if (owner !== null) return cli.refuse(new RunBusy(id, owner).message);
-        cli.print(
-          engine
-            .worktrees({ id })
-            .map((t) => `  worktree ${paint(t.workdir, 'bold')} на ветке ${paint(t.branch, 'bold')}`),
-        );
+        cli.print((await engine.worktrees({ id })).map((t) => `  worktree ${worktreeLine(t)}`));
         const asked = `Удалить прогон ${id} вместе с его worktree и ветками (коммиты пропадут)? [y/N] `;
         if (!opts.yes && !yes((await question(cli.io, asked)) ?? '', false)) return EXIT_CODE.failed;
         await engine.discard({ id });
@@ -342,7 +339,7 @@ async function pruneAll(cli: Cli, engine: Engine, dryRun: boolean, assumeYes: bo
   for (const run of engine.status()) {
     const owner = engine.owner({ id: run.id });
     if (owner !== null) busy.push({ id: run.id, pid: owner.pid });
-    else doomed.push({ run, worktrees: engine.worktrees({ id: run.id }) });
+    else doomed.push({ run, worktrees: await engine.worktrees({ id: run.id }) });
   }
   cli.print(pruneAllLines(doomed, busy, dryRun));
   if (dryRun) {

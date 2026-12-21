@@ -112,20 +112,38 @@ export class RunWorkspace {
   }
 
   /**
+   * The branch the run worktree was switched to since the run made it (by the developer or an agent: `git switch`
+   * there), or null — still on the run's branch, detached, gone, or the repo itself is unreadable.
+   */
+  async switchedTo(): Promise<string | null> {
+    if (!existsSync(this.main.path)) return null;
+    try {
+      const own = (await this.main.worktrees()).find((entry) => entry.path === this.path);
+      return own?.branch && own.branch !== this.branch ? own.branch : null;
+    } catch (error) {
+      if (error instanceof GitError) return null;
+      throw error;
+    }
+  }
+
+  /**
    * Remove the run worktree, its branch, and leftover step worktrees (found by their branch `<branch>--*`, never by
-   * a directory name: another run's `<name>-2` worktree looks alike) — the run's commits go with them.
+   * a directory name: another run's `<name>-2` worktree looks alike) — the run's commits go with them. A worktree
+   * switched to another branch (`switchedTo`) goes too, with that branch: the directory is the run's own.
    */
   async discard(): Promise<void> {
     const steps = `${this.branch}--`;
     const trees = await this.main.worktrees();
     const own = trees.find((entry) => entry.path === this.path);
-    if (own && (own.locked || own.branch !== this.branch))
-      throw new GitError(`worktree ${this.path} заблокирован или сменил ветку`);
+    if (own?.locked) throw new GitError(`worktree ${this.path} заблокирован`);
+    const switched = own?.branch && own.branch !== this.branch ? own.branch : null;
     for (const entry of trees) {
       if (entry.branch?.startsWith(steps)) await this.main.worktreeRemove(entry.path);
     }
     if (own) await this.main.worktreeRemove(this.path);
-    for (const branch of [...(await this.main.branches(`${this.branch}--*`)), this.branch]) {
+    const branches = [...(await this.main.branches(`${this.branch}--*`)), this.branch];
+    if (switched !== null) branches.push(switched);
+    for (const branch of branches) {
       if (await this.main.branchExists(branch)) await this.main.deleteBranch(branch);
     }
   }

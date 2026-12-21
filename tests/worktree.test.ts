@@ -77,6 +77,31 @@ test('discard removes the worktrees and branches', async () => {
   expect(await new GitRepo(path).branches('T-6*')).toEqual([]);
 });
 
+test('discard removes a worktree switched to another branch, with both branches', async () => {
+  const path = await repo();
+  const workspace = new RunWorkspace(path, 'T-8', 'T-8-demo');
+  await workspace.ensure('HEAD');
+  expect(await workspace.switchedTo()).toBeNull();
+  await workspace.git.git('switch', '-c', 'T-8-other');
+  writeFileSync(join(workspace.path, 'other.txt'), 'other');
+  await workspace.git.commitAll('T-8 on the other branch');
+
+  expect(await workspace.switchedTo()).toBe('T-8-other');
+  await workspace.discard();
+
+  expect(readdirSync(join(path, '.worktrees'))).toEqual([]);
+  expect(await new GitRepo(path).branches('T-8*')).toEqual([]);
+  expect(await workspace.switchedTo()).toBeNull();
+});
+
+test('switchedTo is null when the repo is gone', async () => {
+  const path = await repo();
+  const workspace = new RunWorkspace(path, 'T-12', 'T-12-demo');
+  await workspace.ensure('HEAD');
+  rmSync(path, { recursive: true });
+  expect(await workspace.switchedTo()).toBeNull();
+});
+
 test("discard leaves another run's -2 worktree and its steps alone", async () => {
   const path = await repo();
   const first = new RunWorkspace(path, 'T-7', 'T-7-demo');

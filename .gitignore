@@ -43,3 +43,5 @@ runs.sqlite-shm
 
 # scratch
 .spike/
+
+docs/

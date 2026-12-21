@@ -648,7 +648,7 @@ describe('discard', () => {
       scenario: scenarioOf({ wt: fakeFlow('workspace', { workspace, gate }, { workspace: 'gate', gate: END }) }),
     });
     const id = started(await drain(engine.start({ repo: t.dir })));
-    const [tree] = engine.worktrees(id);
+    const [tree] = await engine.worktrees(id);
     const entered = deferred<void>();
     const release = deferred<void>();
     const remove = spyOn(Runners.prototype, 'remove').mockImplementation(async () => {
@@ -689,9 +689,10 @@ describe('discard', () => {
       scenario: scenarioOf({ wt: fakeFlow('workspace', { workspace, gate }, { workspace: 'gate', gate: END }) }),
     });
     const id = started(await drain(engine.start({ repo: t.dir })));
-    const [tree] = engine.worktrees(id);
+    const [tree] = await engine.worktrees(id);
     expect(tree && existsSync(tree.workdir)).toBe(true);
-    expect(engine.status(id)?.workspace).toEqual(tree as NonNullable<typeof tree>); // where it works now
+    const recorded = engine.status(id)?.workspace;
+    expect(recorded && tree).toEqual(recorded ? { ...recorded, switched: null } : null); // where it works now
 
     expect(await engine.discard(id)).toHaveLength(1);
 
@@ -717,8 +718,8 @@ describe('discard', () => {
     });
     const first = started(await drain(engine.start({ request: 'old', repo: t.dir })));
     const second = started(await drain(engine.start({ request: 'new', repo: t.dir })));
-    const [tree] = engine.worktrees(first);
-    expect(engine.worktrees(second)).toEqual([tree as NonNullable<typeof tree>]); // K-9-old taken over
+    const [tree] = await engine.worktrees(first);
+    expect(await engine.worktrees(second)).toEqual([tree as NonNullable<typeof tree>]); // K-9-old taken over
 
     engine.store.claim(second, foreign(), () => false); // the second one driven now, the first long gone
     const third = last(await drain(engine.start({ request: 'third', repo: t.dir })));
