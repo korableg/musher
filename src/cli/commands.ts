@@ -140,10 +140,23 @@ export function storeLines(report: PruneReport, dryRun: boolean): string[] {
   return lines;
 }
 
+/** A worktree as `discard` takes it: its directory, the run's branch, the branch it was switched to (null: none). */
+export interface DoomedWorktree {
+  workdir: string;
+  branch: string;
+  switched: string | null;
+}
+
 /** A run `prune --all` discards: the run and the worktrees (with their branches) that go with it. */
 export interface Doomed {
   run: RunInfo;
-  worktrees: readonly { workdir: string; branch: string }[];
+  worktrees: readonly DoomedWorktree[];
+}
+
+/** One worktree `discard` removes, with its branch — and the one it was switched to, which goes too. */
+export function worktreeLine(tree: DoomedWorktree): string {
+  const switched = tree.switched === null ? '' : `, переключён на ${paint(tree.switched, 'bold')} (удалится и она)`;
+  return `${paint(tree.workdir, 'bold')} на ветке ${paint(tree.branch, 'bold')}${switched}`;
 }
 
 /**
@@ -165,7 +178,7 @@ export function pruneAllLines(
   if (trees.length)
     lines.push(
       'С ними — их worktree и ветки (коммиты, которых нет на remote, пропадут):',
-      ...trees.map((t) => `  ${paint(t.workdir, 'bold')} на ветке ${paint(t.branch, 'bold')}`),
+      ...trees.map((t) => `  ${worktreeLine(t)}`),
     );
   if (busy.length)
     lines.push(paint('Остаются — их ведёт другой процесс:', 'yellow'), ...busy.map((b) => `  ${b.id} (pid ${b.pid})`));

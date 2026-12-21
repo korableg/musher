@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { paint, setColors } from '../src/cli/ansi.ts';
-import { flowsLines, nodesLines, runsTable, summary } from '../src/cli/commands.ts';
+import { flowsLines, nodesLines, pruneAllLines, runsTable, summary } from '../src/cli/commands.ts';
 import { main, type Io } from '../src/cli/main.ts';
 import { loadSettings } from '../src/config/settings.ts';
 import type { ErrorReport } from '../src/engine/error_history.ts';
@@ -367,6 +367,25 @@ describe('status, discard and the rest', () => {
     const table = runsTable([info('r2', '/a/musher.yaml'), info('r1', null)]).map(strip);
     expect(table[0]).toMatch(/сценарий$/);
     expect(table.slice(1).map((l) => l.split(/\s{2,}/).at(-1))).toEqual(['/a/musher.yaml', '—']);
+  });
+
+  test('prune --all names a worktree switched to another branch, and that its branch goes too', () => {
+    const run = info('r1', null);
+    const lines = pruneAllLines(
+      [
+        {
+          run,
+          worktrees: [
+            { workdir: '/r/.worktrees/r-K-musher', branch: 'K-run', switched: 'K-other' },
+            { workdir: '/q/.worktrees/q-K-musher', branch: 'K-run', switched: null },
+          ],
+        },
+      ],
+      [],
+      false,
+    ).map(strip);
+    expect(lines).toContain('  /r/.worktrees/r-K-musher на ветке K-run, переключён на K-other (удалится и она)');
+    expect(lines).toContain('  /q/.worktrees/q-K-musher на ветке K-run');
   });
 
   test('the list marks a dry run where it stands; a live run and one of an older musher (mode unknown) — nothing', () => {

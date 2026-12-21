@@ -45,6 +45,7 @@ import { EventQueue } from '../core/queue.ts';
 import { Templates } from '../core/template.ts';
 import type { Workspace } from '../flow/actions/git.ts';
 import { FormError, type Answer } from '../flow/form.ts';
+import { RunWorkspace } from '../git/worktree.ts';
 import { DryRunProvider, loadScript, type DryRunScript } from '../provider/dry_run.ts';
 import { addressed, Interventions } from '../provider/interventions.ts';
 import type { AgentRunner, ProviderFactory } from '../provider/runner.ts';
@@ -122,6 +123,9 @@ export type MessageResult =
 
 /** `pause()` / `unpause()`: done (the latest node that started), or why not. */
 export type PauseResult = { node: string | null } | { refused: string };
+
+/** A run's worktree as `discard` takes it: with the branch it was switched to since (null: none), gone with it. */
+export type DiscardedWorktree = Workspace & { switched: string | null };
 
 interface StartRun {
   request?: string;
@@ -378,10 +382,19 @@ export class Engine {
     return this.maintenance.prune(olderThan, opts);
   }
 
-  /** Every worktree the run created (to show before discarding it). */
-  worktrees(which: RunRef): Workspace[] {
+  /**
+   * Every worktree the run created, with the branch it was switched to since (`switched`, null: none) — `discard`
+   * removes that one too. To show before discarding the run.
+   */
+  async worktrees(which: RunRef): Promise<DiscardedWorktree[]> {
     const id = this.resolve(which);
-    return id === undefined ? [] : runWorktrees(this.store, id);
+    const trees = id === undefined ? [] : runWorktrees(this.store, id);
+    return Promise.all(
+      trees.map(async (tree) => ({
+        ...tree,
+        switched: await new RunWorkspace(tree.repo, tree.name, tree.branch).switchedTo(),
+      })),
+    );
   }
 
   /** The store closed, and the scenario's process ended (its channel closed, SIGTERM, SIGKILL after 8 s). */
