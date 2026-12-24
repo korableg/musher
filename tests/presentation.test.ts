@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream';
 import { expect, test } from 'bun:test';
 import { JsonlView } from '../src/cli/jsonl.ts';
 import { AgentText, CommandOutput, Info } from '../src/core/events.ts';
+import type { FormRequest } from '../src/flow/form.ts';
 
 test('JSONL preserves the raw machine answer and scenario Markdown', async () => {
   const input = new PassThrough();
@@ -38,6 +39,24 @@ test('JSONL preserves the raw machine answer and scenario Markdown', async () =>
       agent: 'legacy',
       text: 'answer',
     });
+  } finally {
+    await view.close();
+  }
+});
+
+test('JSONL reads an answer with U+2028 and U+2029 inside its strings as one line', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const view = new JsonlView(input, output, new PassThrough());
+  const form = {} as FormRequest; // `ask` doesn't look at it
+  const comment = 'one\u2028two\u2029three';
+  try {
+    input.write(`${JSON.stringify({ choice: 'ok', comment })}\r\n`);
+    input.end(JSON.stringify({ choice: 'last' })); // no line end after it
+    expect(await view.ask(form)).toMatchObject({ choice: 'ok', comment });
+    expect(await view.ask(form)).toMatchObject({ choice: 'last' });
+    expect(await view.ask(form)).toBeNull();
+    expect(output.read()).toBeNull(); // nothing refused
   } finally {
     await view.close();
   }

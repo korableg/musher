@@ -8,19 +8,19 @@
  * to stderr. A reader gone from stdout (EPIPE) stops the run quietly (interrupted, resumable).
  */
 
-import { createInterface, type Interface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { z } from 'zod';
 import { errorMessage } from '../core/errors.ts';
 import type { FlowEvent } from '../core/events.ts';
-import { aborted } from '../core/queue.ts';
+import { readLines } from '../core/process.ts';
+import { aborted, EventQueue } from '../core/queue.ts';
 import { Answer, type FormRequest } from '../flow/form.ts';
 import type { View } from './session.ts';
 
 export class JsonlView implements View {
   readonly columns = 80;
-  private readonly reader: Interface;
-  private readonly lines: AsyncIterator<string>;
+  private readonly queue = new EventQueue<string>();
+  private readonly lines = this.queue[Symbol.asyncIterator]();
   private readonly controller = new AbortController();
   private gone = false; // stdout's reader went away (EPIPE)
   private readonly onError = (error: NodeJS.ErrnoException) => {
@@ -30,12 +30,13 @@ export class JsonlView implements View {
   };
 
   constructor(
-    input: Readable = process.stdin,
+    private readonly input: Readable = process.stdin,
     private readonly out: Writable = process.stdout,
     private readonly err: Writable = process.stderr,
   ) {
-    this.reader = createInterface({ input, crlfDelay: Infinity });
-    this.lines = this.reader[Symbol.asyncIterator]();
+    // not `node:readline`: it would cut an answer in two at a U+2028 or U+2029 inside its strings
+    readLines(input, (line) => this.queue.push(line));
+    input.once('end', () => this.queue.close());
     out.on('error', this.onError);
   }
 
@@ -92,7 +93,8 @@ export class JsonlView implements View {
 
   /** stdin let go; the error listener stays for a late EPIPE. */
   async close(): Promise<void> {
-    this.reader.close();
+    this.queue.close();
+    this.input.pause();
   }
 
   private write(value: unknown): void {
