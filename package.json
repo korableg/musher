@@ -1,6 +1,6 @@
 {
   "name": "musher",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "packageManager": "bun@1.4.5",
   "license": "MIT",
   "description": "Flows of agents, commands and human decisions: a scenario describes its flows over a protocol, musher runs them",
